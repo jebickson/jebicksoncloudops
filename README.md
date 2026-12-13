@@ -1,12 +1,12 @@
 # JebiCloudOps
 
-JebiCloudOps is an internal developer platform built by Jebickson. It brings project configuration, deployments, logs, telemetry, and team access into a single workspace. The default demo runs locally with SQLite and includes seeded, explicitly labeled simulations. A configured installation uses Supabase Auth and PostgreSQL.
+JebiCloudOps is an internal developer platform built by Jebickson. It brings project configuration, deployments, logs, telemetry, and team access into a single workspace. The demo uses local SQLite and seeded, labeled simulations. A production installation uses Neon PostgreSQL, Alembic, and FastAPI authentication.
 
 ## Features
 
 - Responsive landing page and workspace, light and dark themes, global search, and a Ctrl/Cmd+K command palette.
 - Project CRUD with team isolation, deployment history, staging and production simulations, redeploy, rollback, filtered logs, and persistent settings.
-- Supabase registration, email confirmation, password recovery, password changes, and GitHub sign-in. GitHub repository access uses a separate, scoped credential.
+- Account registration, sign-in, sign-out, and password changes. Optional email verification, password recovery, and GitHub sign-in. GitHub repository access uses a separate, scoped credential.
 - Team workspaces, role-based access, single-use invitations, audit events, and per-user notifications.
 - Encrypted environment values, cloud cost estimates and budgets, a database health check, and local troubleshooting. Optional OpenAI receives only a fixed troubleshooting topic and prompt.
 - Optional Render deployment operations, GitHub workflow dispatch, in-cluster read-only Kubernetes inventory, a loopback Docker agent, and Prometheus monitoring.
@@ -15,17 +15,17 @@ JebiCloudOps is an internal developer platform built by Jebickson. It brings pro
 
 ```mermaid
 flowchart LR
-    Browser["Browser / Next.js App Router"] -->|"Email and GitHub OAuth"| Auth["Supabase Auth"]
-    Browser -->|"REST with bearer token"| API["FastAPI"]
-    API -->|"Verify access token"| Auth
-    API -->|"SQLAlchemy + workspace authorization"| DB["Supabase PostgreSQL"]
+    Browser["Browser"] -->|"Same-origin HTTP-only cookies"| Web["Next.js / Vercel"]
+    Web -->|"Server-side API proxy"| API["FastAPI / Render"]
+    API -->|"SQLAlchemy, sessions and workspace authorization"| DB["Neon PostgreSQL"]
+    API -->|"Optional identity and email flows"| Identity["GitHub / Email provider"]
     API -->|"Local demo mode"| SQLite["SQLite"]
     API -->|"Server-side, when configured"| Providers["GitHub / Render / Kubernetes / Docker agent"]
     Prom["Prometheus"] -->|"Scrape"| API
     Grafana["Grafana"] -->|"Query"| Prom
 ```
 
-Next.js, TypeScript, Tailwind CSS, shadcn/ui components, Lucide, Recharts, and Framer Motion power the web app. FastAPI, Pydantic, SQLAlchemy, psycopg, and Fernet power the API. Docker, Kubernetes, Terraform, GitHub Actions, Prometheus, and Grafana support delivery and operations.
+Next.js, TypeScript, Tailwind CSS, shadcn/ui components, Lucide, Recharts, and Framer Motion power the web app. FastAPI, Pydantic, SQLAlchemy, psycopg, Alembic, Argon2id, and Fernet power the API. Docker, Kubernetes, Terraform, GitHub Actions, Prometheus, and Grafana support delivery and operations.
 
 ## Run locally
 
@@ -51,7 +51,7 @@ npm ci
 npm run dev
 ```
 
-The demo identity is browser-specific. SQLite stores projects and settings on disk, or in the Compose `demo-data` volume. A separate browser profile starts a separate seeded workspace. Demo actions can create records, exercise roles and invitations, test the local database connection, and simulate container or deployment state changes.
+The demo identity is browser-specific and stored in an HTTP-only cookie. SQLite stores projects and settings on disk, or in the Compose `demo-data` volume. Existing demo browsers adopt their previous workspace when first opened after the upgrade. A separate browser profile starts a separate seeded workspace. Demo actions can create records, exercise roles and invitations, test the local database connection, and simulate container or deployment state changes.
 
 ## Environment variables
 
@@ -59,65 +59,82 @@ See [the environment template](.env.example). No provider key is required for th
 
 | Scope | Variables |
 | --- | --- |
-| Frontend production | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_APP_URL` |
-| Backend production | `APP_MODE=production`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `DATABASE_URL`, `CORS_ORIGINS`, `SECRET_ENCRYPTION_KEY` |
-| Optional backend | `GITHUB_WEBHOOK_SECRET`, `GITHUB_WORKFLOW`, `RENDER_API_KEY`, `RENDER_SERVICES`, `OPENAI_API_KEY`, `OPENAI_MODEL`, `REDIS_URL`, `METRICS_TOKEN`, `PROMETHEUS_URL`, `PROMETHEUS_TEAM_IDS`, `CONTAINER_AGENT_URL`, `CONTAINER_AGENT_TOKEN`, `CONTAINER_AGENT_TEAM_ID`, `KUBERNETES_TEAM_ID`, `KUBERNETES_NAMESPACE` |
+| Frontend production | `API_URL` (server-side Render origin), `NEXT_PUBLIC_APP_URL` (Vercel origin) |
+| Backend production | `APP_MODE=production`, `DATABASE_URL` (pooled runtime role), `JWT_SECRET_KEY`, `SECRET_ENCRYPTION_KEY`, `CORS_ORIGINS`, `APP_URL` |
+| Migration runner | `DIRECT_DATABASE_URL` (direct owner connection) |
+| Optional authentication | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `RESEND_API_KEY`, `EMAIL_FROM` |
+| Other optional backend | `GITHUB_WEBHOOK_SECRET`, `GITHUB_WORKFLOW`, `RENDER_API_KEY`, `RENDER_SERVICES`, `OPENAI_API_KEY`, `OPENAI_MODEL`, `REDIS_URL`, `METRICS_TOKEN`, `PROMETHEUS_URL`, `PROMETHEUS_TEAM_IDS`, `CONTAINER_AGENT_URL`, `CONTAINER_AGENT_TOKEN`, `CONTAINER_AGENT_TEAM_ID`, `KUBERNETES_TEAM_ID`, `KUBERNETES_NAMESPACE` |
 
-Keep service-role keys, the database connection string, and encryption keys on the backend. Generate the Fernet key once and retain it in the secret store across releases:
+Keep database credentials and both secret keys on the backend. Generate the values separately and retain them across releases. Existing encrypted workspace data requires its original Fernet key.
 
 ```sh
 cd backend
+uv run python -c "import secrets; print(secrets.token_urlsafe(48))"
 uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
-## Supabase setup
+## Neon setup and migrations
 
-1. Create a Supabase project. Run [the workspace migration](supabase/migrations/202612130001_workspace.sql) once in the SQL Editor. For subsequent migrations, use a versioned process such as the Supabase CLI.
-2. In **Authentication → Sign In / Providers**, enable Email and require email confirmation. Configure SMTP and review email rate limits before a public rollout.
-3. In **Authentication → URL Configuration**, set **Site URL** to the final Vercel origin. Add the exact callback URLs `https://YOUR-APP.vercel.app/auth/callback?next=overview` and `https://YOUR-APP.vercel.app/auth/callback?next=reset`. For local development add the corresponding `http://localhost:3000/auth/callback?next=overview` and `?next=reset` URLs. Default PKCE links depend on the browser where the flow started. For cross-device email verification, configure a token-hash email template that goes directly to the app callback with `token_hash={{ .TokenHash }}&type=email`. For password recovery, use `type=recovery&next=reset`.
-4. For GitHub sign-in, create a GitHub OAuth app and set its **Authorization callback URL** to `https://YOUR-PROJECT.supabase.co/auth/v1/callback`. Enter the GitHub client ID and secret under the Supabase GitHub provider. The API does not use these OAuth application secrets.
-5. Use **Connect → Session pooler** for the backend connection string, with `sslmode=require`. Percent-encode reserved characters in the password. For an installation-specific role, create a LOGIN role named `jebicloudops_backend` without admin privileges, then apply [backend-role.sql](supabase/backend-role.sql). The pooler username for a custom role includes the project reference as described in Supabase’s connection dialog.
-6. Use the publishable key and project URL on Vercel. Set the service-role key and connection string on Render. Sign in with two separate users and confirm that writes and data remain scoped to their workspaces.
+1. Create a Neon project and database. In the Neon Console, select **Connect**, choose the branch, database, and owner role, turn **Connection pooling** off, and save the direct connection string as `DIRECT_DATABASE_URL` for the migration runner only.
+2. Connect with the owner URL using `psql` and create the runtime role. Use `\password` to set its password without putting it in SQL history.
 
-References for [the Supabase connection dialog](https://supabase.com/docs/guides/database/connecting-to-postgres), [redirect URLs](https://supabase.com/docs/guides/auth/redirect-urls), and [GitHub sign-in](https://supabase.com/docs/guides/auth/social-sign-in/auth-github).
+   ```sql
+   CREATE ROLE jebicloudops_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+   \password jebicloudops_runtime
+   ```
+
+3. Run migrations using the direct owner string. The initial migration grants permissions to the runtime role created in step 2. Repeating an upgrade to the same revision is safe. If you create the role after the first migration, run [runtime.sql](backend/alembic/versions/runtime.sql) as the database owner.
+
+   ```sh
+   cd backend
+   uv sync --locked
+   uv run alembic upgrade head
+   uv run alembic current
+   ```
+
+4. In **Connect**, select `jebicloudops_runtime`, enable **Connection pooling**, and use its pooled URL as `DATABASE_URL` on the API host. Keep `sslmode=require` or stronger and retain Neon’s `channel_binding=require` when present. The API verifies PostgreSQL row security is active for its role. SQLAlchemy uses a bounded pool and reconnects stale connections.
+5. For an existing installation, follow the [data-preserving transfer guide](docs/database-migration.md) before pointing Render at the new database. It preserves application IDs and encrypted values. Users with imported identities establish passwords through the email recovery flow.
+
+See [Neon connection setup](https://neon.com/docs/connect/connect-from-any-app) and [connection pooling](https://neon.com/docs/connect/connection-pooling).
 
 ## Publish the repository
 
-Create an empty GitHub repository named `jebicksoncloudops` in your account. From this workspace, replace `YOUR_GITHUB_USERNAME` before running:
+From this workspace, review and commit the migration:
 
 ```sh
 git status --short
 git add .
 git diff --cached --stat
-git commit -m "Build JebiCloudOps developer platform"
-git branch -M main
-git remote add origin https://github.com/YOUR_GITHUB_USERNAME/jebicksoncloudops.git
-git push -u origin main
+git commit -m "Migrate JebiCloudOps to Neon and FastAPI authentication"
+git push -u origin HEAD
 ```
 
-If `origin` already exists, inspect it with `git remote -v` and use `git remote set-url origin https://github.com/YOUR_GITHUB_USERNAME/jebicksoncloudops.git` if it points to a different repository.
+This workspace already has `origin` configured for `jebickson/jebicksoncloudops`. Inspect it with `git remote -v` before pushing.
 
 ## Deploy the API to Render
 
-1. Complete Supabase setup and choose the frontend origin you plan to use. You can add or correct that origin after creating the Vercel project.
+1. Complete Neon setup and run Alembic locally or in a protected migration job before deploying the free Render service. Keep the direct owner credential out of Render’s runtime environment.
 2. In Render, select **New → Blueprint**, connect GitHub, and choose the `jebicksoncloudops` repository and `main` branch. Render reads the root [render.yaml](render.yaml).
-3. Enter `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `DATABASE_URL`, `SECRET_ENCRYPTION_KEY`, and the exact HTTPS frontend origin in `CORS_ORIGINS`. Select the intended plan before applying. The example requests the Free plan.
+3. Enter `DATABASE_URL`, `JWT_SECRET_KEY`, `SECRET_ENCRYPTION_KEY`, and the exact HTTPS Vercel origin for both `APP_URL` and `CORS_ORIGINS`. The Blueprint sets `APP_MODE=production` and requests the Free plan.
 4. Apply the Blueprint and wait for the service to become healthy. Open `https://YOUR-SERVICE.onrender.com/health`. The expected mode is `production`. Copy the service’s HTTPS URL for Vercel.
 5. Add any optional integrations in the service’s **Environment** panel. Keep GitHub CI checks enabled if you use the Blueprint’s automatic deployment after checks pass.
 
-The Docker image runs `uvicorn app.main:app --host 0.0.0.0 --port "$PORT"` and exposes `/health` for database readiness. See [the Render Blueprint reference](https://render.com/docs/blueprint-spec).
+The Docker image runs `uvicorn app.main:app --host 0.0.0.0 --port "$PORT" --no-access-log` and exposes `/health` for database readiness. Run the migration before any deployment that changes the schema. Free services lack Render’s pre-deploy command. See [the Render Blueprint reference](https://render.com/docs/blueprint-spec) and [Render deploy hooks](https://render.com/docs/deploys).
 
 ## Deploy the frontend to Vercel
 
 1. Select **Add New → Project** in Vercel, import `jebicksoncloudops`, and choose **Next.js**.
 2. Set **Root Directory** to `frontend`, **Production Branch** to `main`, and use Node.js 22 or a supported newer LTS release.
-3. In **Environment Variables**, set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `NEXT_PUBLIC_API_URL` (the Render origin), and `NEXT_PUBLIC_APP_URL` (the final Vercel origin). Apply the variables to the intended environments. Use separate backend and auth projects when you want isolated previews.
-4. Select **Deploy**. If Vercel assigns a different domain, update `NEXT_PUBLIC_APP_URL` and redeploy, then update Render’s `CORS_ORIGINS` and Supabase’s allowed URLs.
+3. Set `API_URL` to the Render HTTPS origin and `NEXT_PUBLIC_APP_URL` to the frontend HTTPS origin. The Next.js API route reads `API_URL` on the server. The browser uses `/api` on the Vercel origin.
+4. Select **Deploy**. If the assigned domain differs, update `NEXT_PUBLIC_APP_URL` and redeploy, then update Render’s `APP_URL` and `CORS_ORIGINS`. Use a separately configured API and database branch for isolated previews.
 5. Verify registration, login, CRUD, and persistence from the final URL.
 
 See [Vercel’s monorepo setup](https://vercel.com/docs/monorepos) and [build settings](https://vercel.com/docs/builds/configure-a-build).
 
 ## Optional integrations
+
+- **Account email**: For SMTP, set `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM_EMAIL`, and provider credentials when required. The API uses TLS on port 465 and STARTTLS on other ports. Render Free blocks ports 25, 465, and 587. For a free Render deployment, you can use the HTTPS email adapter by setting `RESEND_API_KEY` and a verified sender in `EMAIL_FROM`. With email enabled, a signup link asks the recipient to choose their password and verify the address. Password recovery sends a single-use link. [Render SMTP restrictions](https://render.com/articles/can-i-send-email-over-smtp-from-render) · [Resend email API](https://resend.com/features/email-api)
+- **GitHub sign-in**: Create a GitHub OAuth App with callback `https://YOUR-APP.vercel.app/api/auth/github/callback`. Enter `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` on Render. OAuth accounts use the verified primary GitHub address. To link a GitHub identity to an existing password account, sign in first and open `/api/auth/github`. [GitHub OAuth PKCE](https://blog.github.com/changelog/2025-07-14-pkce-support-for-oauth-and-github-app-authentication/)
 
 - **GitHub**: In **Settings**, connect a fine-grained token scoped to the repositories you need. Use read access for metadata and contents. Add Actions read access to inspect runs and Actions write access only where workflow dispatch is required. Set `GITHUB_WORKFLOW` to the approved workflow filename on the API host. It must declare `workflow_dispatch`. GitHub’s webhook can target `/api/webhooks/github` with a matching `GITHUB_WEBHOOK_SECRET`. The endpoint verifies delivery signatures. Repository and workflow history is fetched on demand through the repository connection.
 - **Render**: Set `RENDER_API_KEY` and `RENDER_SERVICES` to a JSON map of JebiCloudOps project UUIDs to Render service IDs. A binding enables **Render (production)** for authorized administrators of that project. Render uses the service’s provider-side build settings and branch. **Refresh** queries the provider for status and URL. Live provider build output remains in Render. Render rollback availability depends on eligible prior deploys. [Trigger deploy](https://api-docs.render.com/reference/create-deploy) · [Roll back deploy](https://api-docs.render.com/reference/rollback-deploy)
@@ -130,7 +147,7 @@ See [Vercel’s monorepo setup](https://vercel.com/docs/monorepos) and [build se
 
 ## API and tests
 
-Use `/docs` or `/openapi.json` for the REST contract. Applications send a bearer token to the API. Team endpoints are rooted at `/api/teams/{team_id}`. The UI polls logs and deployment state within the selected workspace.
+Use the API’s `/docs` or `/openapi.json` for the REST contract. The browser uses the same-origin proxy with HTTP-only session cookies. Team endpoints are rooted at `/api/teams/{team_id}`. The UI polls logs and deployment state within the selected workspace.
 
 The [developer operations guide](docs/operations.md) covers access roles, deployment workflows, API routes, Docker, Kubernetes, and troubleshooting.
 
@@ -148,15 +165,17 @@ npm run test:e2e
 
 Start the demo API and web app before the browser tests. The browser suite covers navigation, desktop and mobile layouts, project persistence and edit/delete, deployment simulation, secret masking, search, and the Kubernetes viewer. The backend suite exercises authentication, authorization, tenancy, CRUD, deployment workflows, redaction, webhook signatures, and rate limiting.
 
+Set `POSTGRES_TEST_ADMIN_URL` to a disposable TLS-enabled PostgreSQL test server to run the Alembic and RLS integration test. It creates and removes its own test database. To check the production-mode browser flow, run `npm run test:e2e -- tests/auth.spec.ts` with `E2E_AUTH_MODE=production` and `E2E_BASE_URL` set to a test frontend connected to a production-mode API. This test expects email delivery to be disabled in the test installation so registration can establish a session immediately.
+
 ## Security and operational boundaries
 
-The backend validates identity with Supabase, scopes data access to team membership, and enforces write roles for protected actions. PostgreSQL RLS limits direct Supabase reads and blocks anonymous client access to workspace tables. The backend database role is trusted with workspace data and enforces API authorization. SQLAlchemy binds user input. Provider requests use fixed endpoints or explicitly configured infrastructure targets. Repository URLs accept canonical HTTPS GitHub paths. The app stores commands as project metadata. External build systems run builds using their configured isolation and permissions.
+FastAPI hashes passwords with Argon2id, issues 10-minute JWT access cookies, and verifies their server-side session on each protected request. Refresh tokens rotate and expire after a 30-day absolute session lifetime. Refresh and recovery tokens are stored as hashes. Replay revokes the session. HTTPS deployments use host-only, HTTP-only, Secure cookies. State-changing requests require an exact approved Origin. Team membership and write roles are checked before setting the transaction-scoped PostgreSQL RLS context. SQLAlchemy binds user input and provider calls use configured endpoints.
 
 Workspace variables and GitHub tokens are encrypted on the backend. Log redaction matches common secret formats and removes known workspace variable values from agent logs. Limit what your applications write to logs because arbitrary secrets may lack recognizable formats. In production, use trusted TLS endpoints, a secret store, monitored external integrations, and scoped provider credentials.
 
 ## Limitations and future improvements
 
-Hosted services and third-party flows require external accounts, credentials, and end-to-end acceptance testing. Demo data includes simulated metrics, deployments, containers, cluster workloads, pipeline runs, and security reports. Live capabilities vary by integration.
+Hosted services and third-party flows require external accounts, credentials, and end-to-end acceptance testing. Password recovery and email verification require SMTP or Resend. Existing password hashes are not copied from the legacy identity provider. Render Free may have a cold start. Demo data includes simulated metrics, deployments, containers, cluster workloads, pipeline runs, and security reports. Live capabilities vary by integration.
 
 Actual cloud billing ingestion, external database registration, provider-side secret synchronization, provider build-log ingestion, automatic GitHub webhook reconciliation, event streaming, and email notifications are future extensions. Team roles govern shared project access. Service account inventory is namespace-scoped and omits live cluster utilization. For a customer rollout, add durable background job reconciliation for provider requests, integration-specific quotas, disaster recovery tests, and production telemetry alert delivery.
 

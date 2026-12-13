@@ -17,6 +17,7 @@ spec:
           image: jebicloudops-web:local
           env:
             - {name: PORT, value: "3000"}
+            - {name: API_URL, value: "http://jebicloudops-api:8000"}
           ports: [{name: http, containerPort: 3000}]
           readinessProbe: {httpGet: {path: /, port: http}, periodSeconds: 10}
           livenessProbe: {tcpSocket: {port: http}, periodSeconds: 15}

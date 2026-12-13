@@ -6,10 +6,50 @@ from dataclasses import dataclass
 from secrets import compare_digest
 from uuid import UUID
 
-import httpx
+import jwt
 from fastapi import HTTPException, Request
 from redis import Redis
 from redis.exceptions import RedisError
+from sqlalchemy import select, true
+
+from . import store as db
+
+ACCESS_TTL = 10 * 60
+ISSUER = "jebicloudops"
+
+
+def cookie_name(settings, kind):
+    return f"__Host-jebi-{kind}" if settings.secure_cookies else f"jebi_{kind}"
+
+
+def access_claims(request):
+    settings = request.app.state.settings
+    token = request.cookies.get(cookie_name(settings, "access"), "")
+    if not token or len(token) > 4096:
+        return None
+    try:
+        claims = jwt.decode(
+            token,
+            settings.jwt_secret_key,
+            algorithms=["HS256"],
+            issuer=ISSUER,
+            audience="workspace",
+            options={"require": ["exp", "iat", "sub", "sid", "jti", "iss", "aud"]},
+        )
+        return str(UUID(claims["sub"])), str(UUID(claims["sid"]))
+    except (jwt.InvalidTokenError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def demo_identity(value):
+    try:
+        key = UUID(value)
+        if key.version == 4:
+            return str(key)
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return None
+
 
 REDACTIONS = [
     re.compile(r"(?i)(?:Bearer\s+)[^\s,;]+"),
@@ -34,34 +74,34 @@ def redact(text):
 class Actor:
     id: str
     email: str = ""
+    email_verified: bool = False
 
 
 def get_actor(request: Request):
     settings = request.app.state.settings
-    scheme, _, credential = request.headers.get("authorization", "").partition(" ")
-    if scheme.lower() != "bearer" or not credential or len(credential) > 8192:
-        raise HTTPException(401, "Sign in to access this workspace")
     if settings.demo:
-        try:
-            identifier = UUID(credential.removeprefix("demo:"))
-            if credential.startswith("demo:") and identifier.version == 4:
-                return Actor(str(identifier))
-        except ValueError:
-            pass
+        identifier = demo_identity(request.cookies.get(cookie_name(settings, "demo"), ""))
+        if identifier:
+            return Actor(identifier)
         raise HTTPException(401, "Open a demo workspace from the landing page")
-    try:
-        reply = httpx.get(
-            settings.supabase_url.rstrip("/") + "/auth/v1/user",
-            timeout=6,
-            headers={"apikey": settings.supabase_service_role_key, "Authorization": f"Bearer {credential}"},
-        )
-        if reply.status_code == 200:
-            user = reply.json()
-            if user.get("email_confirmed_at"):
-                return Actor(str(UUID(user["id"])), user.get("email", ""))
-    except (httpx.HTTPError, ValueError, KeyError):
-        raise HTTPException(503, "Identity provider unavailable") from None
-    raise HTTPException(401, "A valid, verified session is required")
+    claims = access_claims(request)
+    if claims:
+        user_id, session_id = claims
+        with request.app.state.engine.connect() as connection:
+            user = connection.execute(
+                select(db.users.c.email, db.users.c.email_verified_at)
+                .join(db.auth_sessions, db.users.c.id == db.auth_sessions.c.user_id)
+                .where(
+                    db.users.c.id == user_id,
+                    db.auth_sessions.c.id == session_id,
+                    db.auth_sessions.c.revoked_at.is_(None),
+                    db.auth_sessions.c.expires_at > db.utcnow(),
+                    db.users.c.email_verified_at.is_not(None) if settings.email_enabled else true(),
+                )
+            ).first()
+        if user:
+            return Actor(user_id, user.email or "", user.email_verified_at is not None)
+    raise HTTPException(401, "Sign in to access this workspace")
 
 
 class RateLimiter:

@@ -463,7 +463,7 @@ def register(app, config):
             db.databases,
             team_id=team,
             name=payload.name,
-            host="Local demo store" if config.demo else "Configured Supabase PostgreSQL",
+            host="Local demo store" if config.demo else "Configured PostgreSQL",
             status="Unknown",
             ciphertext="",
         )

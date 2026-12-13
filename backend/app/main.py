@@ -15,11 +15,12 @@ from prometheus_client import CollectorRegistry, Counter, Histogram, generate_la
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from . import schemas as forms
 from . import store as db
+from .auth import router as auth_router
 from .config import Settings
 from .demo import add, seed
 from .security import Actor, RateLimiter, check_token, get_actor, redact
@@ -49,6 +50,7 @@ def owned(connection, table, team_id, identifier):
 
 
 def event(connection, team, actor, action, resource):
+    db.scope_team(connection, team)
     add(connection, db.audit, team_id=team, actor_id=actor.id, action=action, resource=redact(resource))
 
 
@@ -105,6 +107,7 @@ def team_context(team_id: UUID, session: Session):
     )
     if not role:
         raise HTTPException(404, "Workspace not found")
+    db.scope_team(connection, team)
     return connection, actor, team, role
 
 
@@ -131,6 +134,8 @@ def create_app(settings: Settings | None = None):
         config.secret_encryption_key.encode() if config.secret_encryption_key else Fernet.generate_key()
     )
     limiter = RateLimiter(config.redis_url)
+    app.state.rate_limiter = limiter
+    app.include_router(auth_router)
     registry = CollectorRegistry()
     counter = Counter(
         "jebicloudops_http_requests_total", "API requests", ["method", "status"], registry=registry
@@ -141,6 +146,7 @@ def create_app(settings: Settings | None = None):
     app.add_middleware(
         CORSMiddleware,
         allow_origins=config.origins,
+        allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "DELETE"],
         allow_headers=["Authorization", "Content-Type"],
     )
@@ -151,9 +157,16 @@ def create_app(settings: Settings | None = None):
         method = request.method
         if request.url.path.startswith("/api/"):
             address = request.client.host if request.client else "unknown"
-            limit = 240 if method in {"GET", "OPTIONS"} else 50
-            if not await run_in_threadpool(limiter.allow, f"{method}:{address}", limit):
+            auth = request.url.path.startswith("/api/auth/")
+            limit = 240 if method in {"GET", "OPTIONS"} else (45 if auth else 50)
+            if not await run_in_threadpool(limiter.allow, f"{auth}:{method}:{address}", limit):
                 return JSONResponse({"detail": "Rate limit exceeded"}, 429, headers={"Retry-After": "60"})
+            if (
+                method not in {"GET", "HEAD", "OPTIONS"}
+                and request.url.path != "/api/webhooks/github"
+                and request.headers.get("origin") not in config.origins
+            ):
+                return JSONResponse({"detail": "This request must come from an approved origin"}, 403)
             length = request.headers.get("content-length", "0")
             if length.isdecimal() and int(length) > 1_048_576:
                 return JSONResponse({"detail": "Request is too large"}, 413)
@@ -180,12 +193,17 @@ def create_app(settings: Settings | None = None):
 
     @app.get("/health")
     def health(request: Request):
-        try:
-            with request.app.state.engine.connect() as connection:
-                connection.execute(text("select 1"))
-        except SQLAlchemyError:
-            raise HTTPException(503, "Database unavailable") from None
-        return {"status": "ok", "mode": config.app_mode}
+        for attempt in range(2):
+            try:
+                with request.app.state.engine.connect() as connection:
+                    connection.execute(text("select 1"))
+                return {"status": "ok", "mode": config.app_mode}
+            except OperationalError:
+                if attempt:
+                    break
+            except SQLAlchemyError:
+                break
+        raise HTTPException(503, "Database unavailable")
 
     @app.get("/metrics", include_in_schema=False)
     def metrics(request: Request):
@@ -247,7 +265,10 @@ def create_app(settings: Settings | None = None):
             )
             .with_for_update(),
         )
-        if not invite or (not config.demo and invite["email"].casefold() != actor.email.casefold()):
+        if not invite or (
+            not config.demo
+            and (not actor.email_verified or invite["email"].casefold() != actor.email.casefold())
+        ):
             raise HTTPException(404, "Invitation invalid or expired")
         matching_member = select(db.members.c.id).where(
             db.members.c.team_id == invite["team_id"], db.members.c.user_id == actor.id

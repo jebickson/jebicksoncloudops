@@ -12,6 +12,7 @@ The application creates a personal workspace on first sign-in. Use **Teams** to 
 | Viewer | Read access to shared project and infrastructure data |
 
 In production, share the single-use invitation code with the intended recipient. They enter it while signed in with the verified email address used for the invitation.
+Recipients can verify that address through account email or GitHub sign-in.
 
 ## From repository to deployment
 
@@ -23,11 +24,14 @@ In production, share the single-use invitation code with the intended recipient.
 
 ## API sessions and routes
 
-For the full schema and request bodies, use the API’s `/docs` and `/openapi.json`. A production client sends the Supabase access token as `Authorization: Bearer …`. Resource IDs are UUIDs. Read and write operations use the selected workspace under `/api/teams/{team_id}`.
+For the full schema and request bodies, use the API’s `/docs` and `/openapi.json`. The browser sends HTTP-only session cookies through the same-origin Next.js proxy. Write requests must include the approved frontend Origin. Resource IDs are UUIDs. Read and write operations use the selected workspace under `/api/teams/{team_id}`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/health` | Check application and database readiness |
+| POST | `/api/auth/register`, `/api/auth/login` | Create an account or establish a session |
+| POST | `/api/auth/refresh`, `/api/auth/logout` | Rotate or end a session |
+| POST | `/api/auth/forgot-password`, `/api/auth/reset-password` | Send or redeem a password recovery link |
 | GET | `/api/me` | Read your platform profile |
 | GET | `/api/teams` | Discover workspaces available to the current user |
 | GET, POST | `/api/teams/{team_id}/projects` | List or create projects |
@@ -47,8 +51,8 @@ Use **Containers → Generate configuration** for a starter Dockerfile and Compo
 ## Secrets and troubleshooting
 
 - Create a variable for the intended project and environment. Enter a replacement value to rotate it. Run any required provider-side update through the provider’s secret manager.
-- If auth redirects back to sign-in, verify the email confirmation setting, site origin, callback allowlist, and whether the flow was initiated in the same browser.
-- If the API is unhealthy, check that the PostgreSQL connection string uses the correct session pooler host, username, TLS configuration, and database password.
+- If auth redirects back to sign-in, verify that `API_URL` points to the intended Render service and that `APP_URL`, `CORS_ORIGINS`, and `NEXT_PUBLIC_APP_URL` agree. For GitHub sign-in, check the OAuth callback and use the same browser to complete the flow.
+- If the API is unhealthy, verify that Alembic has reached head and that `DATABASE_URL` uses Neon’s pooled hostname, TLS options, and restricted runtime role. Check the separate direct URL if an Alembic migration fails.
 - If project builds fail, focus on the first error. Compare the selected revision, runtime version, lockfile, and provider build settings with a previous successful run.
 - If a chart is empty in production, verify the Prometheus endpoint and the designated workspace ID. The demo source is identified separately from platform telemetry.
 

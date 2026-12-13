@@ -1,43 +1,72 @@
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+export const apiReference = "/api/reference";
+export const expiredSessionEvent = "jebi:session-expired";
+export type AuthConfig = { demo: boolean; email: boolean; github: boolean };
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-export const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-export const configured = Boolean(supabaseUrl && supabaseKey);
-let client: SupabaseClient | undefined;
+let refreshing: Promise<boolean> | undefined;
+let demoReady: Promise<void> | undefined;
 
-export function supabase() {
-  if (!supabaseUrl || !supabaseKey) throw new Error("Supabase authentication is unavailable in this demo.");
-  client ??= createClient(supabaseUrl, supabaseKey, { auth: { flowType: "pkce", detectSessionInUrl: true } });
-  return client;
+function request(path: string, method = "GET", body?: unknown, signal?: AbortSignal) {
+  return fetch("/api" + path, {
+    method, signal, cache: "no-store", credentials: "same-origin",
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
 }
 
-export function redirectUrl(next = "overview") {
-  const origin = process.env.NEXT_PUBLIC_APP_URL || window.location.origin;
-  return new URL("/auth/callback?next=" + encodeURIComponent(next), origin).toString();
-}
-
-export function demoToken() {
-  const existing = localStorage.getItem("jebi-demo");
-  if (existing) return existing;
-  const value = "demo:" + crypto.randomUUID();
-  localStorage.setItem("jebi-demo", value);
-  return value;
+async function refresh() {
+  if (!refreshing) {
+    const run = async () => {
+      // Another tab may have already rotated the cookie while this tab waited.
+      const current = await request("/auth/me");
+      if (current.ok) return true;
+      if (current.status !== 401) throw new ApiError(current.status, "Unable to check your session. Try again shortly.");
+      const response = await request("/auth/refresh", "POST");
+      if (!response.ok && response.status !== 401) {
+        throw new ApiError(response.status, "Unable to refresh your session. Try again shortly.");
+      }
+      return response.ok;
+    };
+    const coordinated = async (): Promise<boolean> => {
+      return navigator.locks ? await navigator.locks.request("jebi-session-refresh", run) : await run();
+    };
+    refreshing = coordinated().finally(() => { refreshing = undefined; });
+  }
+  return refreshing;
 }
 
 export async function api<T>(path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
-  const token = configured ? (await supabase().auth.getSession()).data.session?.access_token : demoToken();
-  if (!token) throw new ApiError(401, "Sign in to continue.");
-  const response = await fetch(apiUrl + "/api" + path, {
-    method, signal, cache: "no-store",
-    headers: { Authorization: "Bearer " + token, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  let response = await request(path, method, body, signal);
+  if (response.status === 401 && (!path.startsWith("/auth/") || path === "/auth/password")) {
+    if (await refresh()) response = await request(path, method, body, signal);
+    if (response.status === 401) window.dispatchEvent(new Event(expiredSessionEvent));
+  }
   if (!response.ok) {
     const error = await response.json().catch(() => null);
     throw new ApiError(response.status, typeof error?.detail === "string" ? error.detail : "The request could not be completed.");
   }
   return (response.status === 204 ? undefined : await response.json()) as T;
+}
+
+export function getAuthConfig() {
+  return api<AuthConfig>("/auth/config");
+}
+
+export async function openWorkspace() {
+  const config = await getAuthConfig();
+  if (!config.demo) {
+    localStorage.removeItem("jebi-demo");
+    return;
+  }
+  if (!demoReady) {
+    const legacyId = localStorage.getItem("jebi-demo") || "";
+    demoReady = api("/auth/demo", "POST", { legacy_id: legacyId }).then(() => {
+      localStorage.removeItem("jebi-demo");
+    }).catch(error => {
+      demoReady = undefined;
+      throw error;
+    });
+  }
+  await demoReady;
 }
 
 export class ApiError extends Error {

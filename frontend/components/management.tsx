@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { Bell, Check, Github, Plus, Sparkles } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { api, configured, message, supabase } from "@/lib/api";
+import { api, message } from "@/lib/api";
 import type { Activity, DataRow, Integration, Notice, Profile, Project } from "@/lib/types";
 import { useResource, useWorkspace } from "@/lib/workspace-context";
 import { capital, PageTitle, timestamp } from "./overview";
@@ -277,13 +277,13 @@ export function SettingsPage() {
         <div className="integration-row"><span>Prometheus</span><Badge>{integrations.data?.prometheus ? "Configured" : "Unavailable"}</Badge></div>
         <div className="integration-row"><span>OpenAI</span><Badge>{integrations.data?.openai ? "Configured" : "Local rules"}</Badge></div>
       </div></section>
-      {configured && <section className="panel"><header className="panel-heading"><h2>Account</h2></header><form className="panel-body form-stack" onSubmit={event => {
+      {!profile.demo && <section className="panel"><header className="panel-heading"><h2>Account</h2></header><form className="panel-body form-stack" onSubmit={event => {
         const payload = formData(event);
         void run(async () => {
-          const { error } = await supabase().auth.updateUser({ password: String(payload.password) });
-          if (error) throw error;
+          await api("/auth/password", "PUT", payload);
         }, "Password updated.");
-      }}><label>New password<input type="password" name="password" required minLength={12} maxLength={72} autoComplete="new-password" /></label>
+      }}><label>Current password<input type="password" name="current_password" required maxLength={128} autoComplete="current-password" /></label>
+        <label>New password<input type="password" name="password" required minLength={12} maxLength={128} autoComplete="new-password" /></label>
         <Button type="submit" disabled={busy}>Change password</Button></form></section>}
     </div>
     {connect && <Modal title="Connect GitHub" close={() => setConnect(false)}><form className="form-stack" onSubmit={event => {

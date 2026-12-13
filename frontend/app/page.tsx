@@ -3,10 +3,10 @@
 import Link from "next/link";
 import { motion, useReducedMotion } from "framer-motion";
 import { Activity, ArrowRight, ArrowUpRight, Box, CheckCircle2, Cloud, Code2, Database, GitBranch, GitCommitHorizontal, Layers3, Menu, Rocket, ShieldCheck, Terminal, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Brand } from "@/components/brand";
 import { Badge, Button } from "@/components/ui";
-import { configured } from "@/lib/api";
+import { getAuthConfig } from "@/lib/api";
 
 const features = [
   { icon: Layers3, title: "Project management", detail: "Bring repositories, environments, and deployment settings into one workspace." },
@@ -41,8 +41,12 @@ function ConsolePreview() {
 
 export default function Home() {
   const [menu, setMenu] = useState(false);
+  const [demo, setDemo] = useState(false);
+  useEffect(() => {
+    void getAuthConfig().then(settings => setDemo(settings.demo)).catch(() => {});
+  }, []);
   const reduce = useReducedMotion();
-  const start = configured ? "/auth/register" : "/workspace/overview";
+  const start = demo ? "/workspace/overview" : "/auth/register";
   return <div className="marketing">
     <header className="marketing-header"><div className="site-width marketing-nav">
       <Link href="/" aria-label="JebiCloudOps home"><Brand /></Link>
@@ -60,21 +64,21 @@ export default function Home() {
           <div className="hero-tag"><i /> CLOUD-NATIVE DEVELOPER PLATFORM</div>
           <h1>From commit<br />to production.</h1>
           <p>One workspace for projects, deployments, and infrastructure. See what’s running, what’s changing, and where to investigate.</p>
-          <div className="hero-actions"><Button asChild><Link href={start}>{configured ? "Get started" : "Launch demo"} <ArrowRight size={17} /></Link></Button>
+          <div className="hero-actions"><Button asChild><Link href={start}>{demo ? "Launch demo" : "Get started"} <ArrowRight size={17} /></Link></Button>
             <Button asChild variant="secondary"><Link href="/workspace/documentation"><Code2 size={17} /> Read the docs</Link></Button></div>
-          {!configured && <div className="hero-note"><span /> Self-contained demo workspace</div>}
+          {demo && <div className="hero-note"><span /> Self-contained demo workspace</div>}
         </motion.div>
         <motion.div initial={reduce ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: .45, delay: .1 }}><ConsolePreview /></motion.div>
       </div></section>
       <div className="stack-strip"><div className="site-width"><span>BUILT WITH</span>
-        <div><strong><Code2 size={18} /> Next.js</strong><strong><Terminal size={18} /> FastAPI</strong><strong><Database size={18} /> Supabase</strong><strong><Box size={18} /> Kubernetes</strong><strong><Activity size={18} /> Prometheus</strong></div>
+        <div><strong><Code2 size={18} /> Next.js</strong><strong><Terminal size={18} /> FastAPI</strong><strong><Database size={18} /> Neon PostgreSQL</strong><strong><Box size={18} /> Kubernetes</strong><strong><Activity size={18} /> Prometheus</strong></div>
       </div></div>
       <section id="platform" className="site-width landing-section"><div className="section-caption">PLATFORM</div>
         <h2>A workspace for the whole release.</h2><p>Manage the software you ship and the systems that run it.</p>
         <div className="feature-grid">{features.map(({ icon: Icon, title, detail }) => <article key={title}><span><Icon size={20} /></span><h3>{title}</h3><p>{detail}</p></article>)}</div>
       </section>
       <section id="architecture" className="site-width landing-section architecture-section">
-        <div><div className="section-caption">ARCHITECTURE</div><h2>Built around clear service boundaries.</h2><p>The dashboard talks to a FastAPI service, with Supabase handling identity and PostgreSQL storing workspace data.</p>
+        <div><div className="section-caption">ARCHITECTURE</div><h2>Built around clear service boundaries.</h2><p>The dashboard talks to FastAPI for identity and workspace operations, with Neon PostgreSQL storing platform data.</p>
           <Button asChild variant="secondary"><Link href="/workspace/documentation">Explore documentation <ArrowUpRight size={15} /></Link></Button></div>
         <div className="architecture-nodes"><span><Layers3 size={19} /> Next.js dashboard</span><ArrowRight size={17} /><span><Cloud size={19} /> FastAPI</span><ArrowRight size={17} /><span><Database size={19} /> PostgreSQL</span></div>
       </section>

@@ -10,6 +10,8 @@ RUN groupadd -g 10001 app && useradd -u 10001 -g app --system app && install -d 
 WORKDIR /app
 COPY --from=build /app/.venv /app/.venv
 COPY backend/app /app/app
+COPY backend/alembic.ini /app/alembic.ini
+COPY backend/alembic /app/alembic
 USER 10001:10001
 EXPOSE 8000
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port \"${PORT}\""]
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port \"${PORT}\" --no-access-log"]

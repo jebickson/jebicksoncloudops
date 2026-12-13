@@ -1,23 +1,21 @@
-begin;
-
-create table public.profiles (
-  id uuid primary key references auth.users(id) on delete cascade,
+create table if not exists public.profiles (
+  id uuid primary key,
   display_name varchar(100) not null,
   preferences json not null default '{"theme":"dark","notifications":true}'
 );
-create table public.teams (
+create table if not exists public.teams (
   id uuid primary key default gen_random_uuid(),
   name varchar(100) not null
 );
-create table public.team_members (
+create table if not exists public.team_members (
   id uuid primary key default gen_random_uuid(),
   team_id uuid not null references public.teams on delete cascade,
   user_id uuid not null references public.profiles on delete cascade,
   role varchar(20) not null check (role in ('owner','admin','developer','viewer')),
   unique (team_id, user_id)
 );
-create index team_members_user on public.team_members (user_id);
-create table public.projects (
+create index if not exists team_members_user on public.team_members (user_id);
+create table if not exists public.projects (
   id uuid primary key default gen_random_uuid(),
   team_id uuid not null references public.teams on delete cascade,
   name varchar(100) not null,
@@ -30,7 +28,7 @@ create table public.projects (
   environment varchar(20) not null check (environment in ('production','staging')),
   unique (id, team_id)
 );
-create table public.deployments (
+create table if not exists public.deployments (
   id uuid primary key default gen_random_uuid(),
   team_id uuid not null references public.teams on delete cascade,
   project_id uuid not null,
@@ -45,8 +43,8 @@ create table public.deployments (
   foreign key (project_id, team_id) references public.projects (id, team_id) on delete cascade,
   unique (id, team_id)
 );
-create index deployments_project_idx on public.deployments(project_id);
-create table public.deployment_logs (
+create index if not exists deployments_project_idx on public.deployments(project_id);
+create table if not exists public.deployment_logs (
   id uuid primary key default gen_random_uuid(),
   team_id uuid not null references public.teams on delete cascade,
   deployment_id uuid,
@@ -55,8 +53,8 @@ create table public.deployment_logs (
   source varchar(100) not null,
   foreign key (deployment_id, team_id) references public.deployments (id, team_id) on delete cascade
 );
-create index deployment_logs_deployment_idx on public.deployment_logs(deployment_id);
-create table public.environment_variables (
+create index if not exists deployment_logs_deployment_idx on public.deployment_logs(deployment_id);
+create table if not exists public.environment_variables (
   id uuid primary key default gen_random_uuid(),
   team_id uuid not null references public.teams on delete cascade,
   project_id uuid not null,
@@ -66,7 +64,7 @@ create table public.environment_variables (
   foreign key (project_id, team_id) references public.projects (id, team_id) on delete cascade,
   unique (project_id, environment, name)
 );
-create table public.database_connections (
+create table if not exists public.database_connections (
   id uuid primary key default gen_random_uuid(),
   team_id uuid not null references public.teams on delete cascade,
   name varchar(100) not null,
@@ -74,7 +72,7 @@ create table public.database_connections (
   status varchar(20) not null,
   ciphertext text not null default ''
 );
-create table public.notifications (
+create table if not exists public.notifications (
   id uuid primary key default gen_random_uuid(),
   team_id uuid not null references public.teams on delete cascade,
   user_id uuid not null references public.profiles on delete cascade,
@@ -82,15 +80,15 @@ create table public.notifications (
   severity varchar(15) not null check (severity in ('info','warning','error')),
   read boolean not null default false
 );
-create index notifications_user on public.notifications(user_id);
-create table public.audit_logs (
+create index if not exists notifications_user on public.notifications(user_id);
+create table if not exists public.audit_logs (
   id uuid primary key default gen_random_uuid(),
   team_id uuid not null references public.teams on delete cascade,
   actor_id uuid not null references public.profiles on delete cascade,
   action varchar(60) not null,
   resource varchar(100) not null
 );
-create table public.integrations (
+create table if not exists public.integrations (
   id uuid primary key default gen_random_uuid(),
   team_id uuid not null references public.teams on delete cascade,
   user_id uuid not null references public.profiles on delete cascade,
@@ -98,7 +96,7 @@ create table public.integrations (
   ciphertext text not null,
   unique (team_id, user_id, provider)
 );
-create table public.team_invites (
+create table if not exists public.team_invites (
   id uuid primary key default gen_random_uuid(),
   team_id uuid not null references public.teams on delete cascade,
   email varchar(250) not null,
@@ -113,7 +111,7 @@ begin
   foreach relation in array array[
     'repositories','containers','clusters','pipelines','pipeline_runs','metrics','cost_records','security_reports'
   ] loop
-    execute format('create table public.%I (
+    execute format('create table if not exists public.%I (
        id uuid primary key default gen_random_uuid(),
        team_id uuid not null references public.teams on delete cascade,
        name varchar(100) not null,
@@ -122,59 +120,3 @@ begin
   end loop;
 end $$;
 
-create function public.touch_updated_at() returns trigger
-language plpgsql set search_path = '' as $$
-begin
-  new.updated_at := now();
-  return new;
-end $$;
-
-do $$
-declare relation text;
-begin
-  foreach relation in array array[
-    'profiles','teams','team_members','projects','repositories','deployments','deployment_logs','containers',
-    'clusters','pipelines','pipeline_runs','metrics','environment_variables','database_connections',
-    'notifications','audit_logs','integrations','cost_records','security_reports','team_invites'
-  ] loop
-    execute format('alter table public.%I add column created_at timestamptz not null default now(),
-      add column updated_at timestamptz not null default now(), enable row level security', relation);
-    execute format('create trigger touch_updated_at before update on public.%I for each row
-      execute function public.touch_updated_at()', relation);
-    execute format('revoke all on table public.%I from public, anon, authenticated', relation);
-    if relation not in ('teams', 'profiles') then
-      execute format('create index on public.%I (team_id, created_at desc)', relation);
-    end if;
-  end loop;
-end $$;
-
-create function public.workspace_role(workspace_id uuid) returns text
-language sql stable security definer set search_path = '' as $$
-  select role::text from public.team_members where team_id = workspace_id and user_id = auth.uid();
-$$;
-revoke all on function public.workspace_role(uuid) from public, anon;
-grant execute on function public.workspace_role(uuid) to authenticated;
-
-grant select on public.profiles, public.teams, public.team_members, public.projects, public.repositories,
-  public.deployments, public.deployment_logs, public.containers, public.clusters, public.pipelines,
-  public.pipeline_runs, public.metrics, public.notifications, public.audit_logs, public.cost_records,
-  public.security_reports to authenticated;
-create policy profile_read on public.profiles for select to authenticated using (id = (select auth.uid()));
-create policy team_read on public.teams for select to authenticated using (public.workspace_role(id) is not null);
-create policy notification_read on public.notifications for select to authenticated
-  using (user_id = (select auth.uid()) and public.workspace_role(team_id) is not null);
-create policy audit_read on public.audit_logs for select to authenticated
-  using (public.workspace_role(team_id) in ('owner', 'admin'));
-do $$
-declare relation text;
-begin
-  foreach relation in array array[
-    'team_members','projects','repositories','deployments','deployment_logs','containers','clusters',
-    'pipelines','pipeline_runs','metrics','cost_records','security_reports'
-  ] loop
-    execute format('create policy member_read on public.%I for select to authenticated
-      using (public.workspace_role(team_id) is not null)', relation);
-  end loop;
-end $$;
-
-commit;

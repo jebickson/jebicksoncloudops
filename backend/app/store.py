@@ -14,8 +14,13 @@ from sqlalchemy import (
     Text,
     Uuid,
     create_engine,
+    event,
     func,
+    text,
 )
+from sqlalchemy.exc import OperationalError
+
+from .config import postgres_url
 
 metadata = MetaData()
 
@@ -50,11 +55,52 @@ def table(name, *columns):
     )
 
 
+users = table(
+    "users",
+    Column("email", String(254), unique=True),
+    Column("password_hash", Text),
+    Column("email_verified_at", DateTime(timezone=True)),
+    Column("github_id", String(40), unique=True),
+)
+auth_sessions = table(
+    "auth_sessions",
+    identifier("user_id", "users.id", nullable=False),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    Column("revoked_at", DateTime(timezone=True)),
+)
+Index("auth_sessions_user_idx", auth_sessions.c.user_id)
+Index("auth_sessions_expiry_idx", auth_sessions.c.expires_at)
+refresh_tokens = table(
+    "refresh_tokens",
+    identifier("session_id", "auth_sessions.id", nullable=False),
+    Column("token_hash", String(64), nullable=False, unique=True),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    Column("used_at", DateTime(timezone=True)),
+)
+Index("refresh_tokens_session_idx", refresh_tokens.c.session_id)
+
+
+def action_tokens(name):
+    model = table(
+        name,
+        identifier("user_id", "users.id", nullable=False),
+        Column("token_hash", String(64), nullable=False, unique=True),
+        Column("expires_at", DateTime(timezone=True), nullable=False),
+        Column("used_at", DateTime(timezone=True)),
+    )
+    Index(f"{name}_user_idx", model.c.user_id)
+    Index(f"{name}_expiry_idx", model.c.expires_at)
+    return model
+
+
+password_reset_tokens = action_tokens("password_reset_tokens")
+email_verification_tokens = action_tokens("email_verification_tokens")
 profiles = table(
     "profiles",
     Column("display_name", String(100), nullable=False),
     Column("preferences", JSON, nullable=False),
 )
+# Existing SQLite demo files keep their profile rows. PostgreSQL adds this FK in Alembic.
 teams = table("teams", Column("name", String(100), nullable=False))
 members = table(
     "team_members",
@@ -179,7 +225,6 @@ def make_engine(settings):
         engine = create_engine(
             settings.demo_database_url, connect_args={"check_same_thread": False, "timeout": 15}
         )
-        from sqlalchemy import event
 
         @event.listens_for(engine, "connect")
         def enforce_foreign_keys(connection, _):
@@ -187,12 +232,32 @@ def make_engine(settings):
 
         metadata.create_all(engine)
         return engine
-    url = settings.database_url.replace("postgres://", "postgresql://", 1)
-    url = url.replace("postgresql://", "postgresql+psycopg://", 1)
-    return create_engine(
-        url,
+    engine = create_engine(
+        postgres_url(settings.database_url),
         pool_pre_ping=True,
-        pool_size=5,
-        max_overflow=5,
-        connect_args={"connect_timeout": 5, "prepare_threshold": None},
+        pool_size=3,
+        max_overflow=2,
+        pool_timeout=12,
+        pool_recycle=300,
+        pool_use_lifo=True,
+        connect_args={"connect_timeout": 8, "prepare_threshold": None},
     )
+
+    @event.listens_for(engine, "connect")
+    def require_scoped_role(driver_connection, _):
+        with driver_connection.cursor() as cursor:
+            cursor.execute("select row_security_active('public.projects'::regclass)")
+            if not cursor.fetchone()[0]:
+                raise OperationalError(
+                    None, None, RuntimeError("The API database role must enforce workspace RLS")
+                )
+        driver_connection.commit()
+
+    return engine
+
+
+def scope_team(connection, team_id):
+    if connection.dialect.name == "postgresql":
+        connection.execute(
+            text("select set_config('jebicloudops.team_id', :team_id, true)"), {"team_id": team_id}
+        )

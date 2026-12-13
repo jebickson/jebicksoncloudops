@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { ArrowRight, Bell, ChevronDown, ChevronsUpDown, Command, ExternalLink, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Search, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { api, ApiError, configured, message, supabase } from "@/lib/api";
+import { api, ApiError, expiredSessionEvent, message, openWorkspace } from "@/lib/api";
 import { navigation, pages } from "@/lib/navigation";
 import type { Notice, Profile, Project, Team } from "@/lib/types";
 import { useResource, WorkspaceContext } from "@/lib/workspace-context";
@@ -46,15 +46,25 @@ export default function WorkspaceApp({ section }: { section: string }) {
   const notices = useResource<Notice[]>(team ? "/teams/" + team.id + "/notifications" : null, 20000);
   const reload = useCallback(async () => {
     try {
+      await openWorkspace();
       const profile = await api<Profile>("/me");
       const teams = await api<Team[]>("/teams");
       setState({ profile, teams });
       setError("");
       document.documentElement.dataset.theme = profile.preferences.theme;
     } catch (issue) {
-      if (issue instanceof ApiError && issue.status === 401 && configured && section !== "documentation") router.replace("/auth/login");
+      if (issue instanceof ApiError && issue.status === 401 && section !== "documentation") router.replace("/auth/login");
       else setError(message(issue));
     }
+  }, [router, section]);
+
+  useEffect(() => {
+    function expire() {
+      setState(undefined);
+      if (section !== "documentation") router.replace("/auth/login");
+    }
+    window.addEventListener(expiredSessionEvent, expire);
+    return () => window.removeEventListener(expiredSessionEvent, expire);
   }, [router, section]);
 
   useEffect(() => {
@@ -88,11 +98,8 @@ export default function WorkspaceApp({ section }: { section: string }) {
   function toggleSidebar() { setCollapsed(!collapsed); localStorage.setItem("jebi-sidebar", String(!collapsed)); }
   async function logout() {
     try {
-      if (configured) {
-        const { error } = await supabase().auth.signOut();
-        if (error) throw error;
-      }
-      router.push("/");
+      await api("/auth/logout", "POST");
+      window.location.replace(new URL("/", window.location.origin));
     } catch (issue) { setToast(message(issue)); }
   }
 
@@ -140,7 +147,7 @@ export default function WorkspaceApp({ section }: { section: string }) {
             <Link href="/workspace/notifications" className="icon-button notification-link" aria-label={"Notifications" + (unread ? " (" + unread + " unread)" : "")}><Bell size={18} />{unread > 0 && <i />}</Link>
             <div className="profile-menu"><button className="profile-toggle" aria-label="Account menu" aria-expanded={menu} onClick={() => setMenu(!menu)}><span className="avatar">{initials}</span><ChevronDown size={14} /></button>
               {menu && <div className="account-menu"><strong>{state.profile.display_name}</strong><Link href="/workspace/settings" onClick={() => setMenu(false)}>Account settings</Link>
-                <button onClick={logout}><LogOut size={14} />{configured ? "Sign out" : "Exit demo"}</button></div>}</div>
+                <button onClick={logout}><LogOut size={14} />{state.profile.demo ? "Exit demo" : "Sign out"}</button></div>}</div>
           </div>
         </header>
         <AnimatePresence mode="wait" initial={false}>

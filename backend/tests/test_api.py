@@ -2,7 +2,6 @@ from hashlib import sha256
 from hmac import new as sign
 from uuid import uuid4
 
-import httpx
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
@@ -13,7 +12,7 @@ from app.security import RateLimiter, get_actor, redact
 
 
 def login(client, identity=None):
-    headers = {"Authorization": f"Bearer demo:{identity or uuid4()}"}
+    headers = {"Cookie": f"jebi_demo={identity or uuid4()}", "Origin": "http://localhost:3000"}
     response = client.get("/api/teams", headers=headers)
     assert response.status_code == 200, response.text
     return headers, "/api/teams/" + response.json()[0]["id"]
@@ -30,6 +29,9 @@ def test_authentication_and_demo_overview(client):
     assert client.get("/health").json() == {"status": "ok", "mode": "demo"}
     assert client.get("/api/me").status_code == 401
     assert client.get("/api/me", headers={"Authorization": "Bearer fake"}).status_code == 401
+    demo = client.post("/api/auth/demo", headers={"Origin": "http://localhost:3000"}, json={})
+    assert demo.status_code == 200 and "HttpOnly" in demo.headers["set-cookie"]
+    assert client.get("/api/auth/me").json()["demo"] is True
     headers, path = login(client)
     overview = client.get(path + "/overview", headers=headers).json()
     assert overview["demo"] and overview["projects"] == 4
@@ -72,6 +74,16 @@ def test_project_crud_persistence_and_tenant_isolation(client):
         ).status_code
         == 422
     )
+
+
+def test_demo_migrates_existing_browser_identity(client):
+    legacy_id = str(uuid4())
+    _, existing_workspace = login(client, legacy_id)
+    origin = {"Origin": "http://localhost:3000"}
+    reply = client.post("/api/auth/demo", headers=origin, json={"legacy_id": f"demo:{legacy_id}"})
+    assert reply.status_code == 200
+    assert client.get("/api/auth/me").json()["id"] == legacy_id
+    assert "/api/teams/" + client.get("/api/teams").json()[0]["id"] == existing_workspace
 
 
 def test_invited_viewer_is_read_only(client):
@@ -161,38 +173,13 @@ def test_secrets_are_encrypted_and_never_serialized(client):
 def production_settings(**values):
     return Settings(
         app_mode="production",
-        supabase_url="https://demo.supabase.co",
-        supabase_service_role_key="test-only",
         database_url="postgresql://localhost/test",
+        jwt_secret_key=Fernet.generate_key().decode(),
         secret_encryption_key=Fernet.generate_key().decode(),
+        app_url="https://app.example.com",
         cors_origins="https://app.example.com",
         **values,
     )
-
-
-def test_production_identity_verification(monkeypatch):
-    from types import SimpleNamespace
-
-    settings = production_settings()
-    subject = str(uuid4())
-    request = SimpleNamespace(
-        app=SimpleNamespace(state=SimpleNamespace(settings=settings)),
-        headers={"authorization": "Bearer test-access-token"},
-    )
-    monkeypatch.setattr(
-        "app.security.httpx.get",
-        lambda *args, **kwargs: httpx.Response(
-            200,
-            json={"id": subject, "email": "user@example.com", "email_confirmed_at": "2026-12-13T00:00:00Z"},
-        ),
-    )
-    assert get_actor(request).id == subject
-    monkeypatch.setattr("app.security.httpx.get", lambda *args, **kwargs: httpx.Response(401))
-    from fastapi import HTTPException
-
-    with pytest.raises(HTTPException) as error:
-        get_actor(request)
-    assert error.value.status_code == 401
 
 
 def test_webhook_requires_a_matching_signature(tmp_path, monkeypatch):
@@ -251,7 +238,7 @@ def test_render_adapter_contract(tmp_path, monkeypatch):
     app = create_app(settings)
     actor = Actor(str(uuid4()), "owner@example.com")
     app.dependency_overrides[get_actor] = lambda: actor
-    with TestClient(app) as client:
+    with TestClient(app, headers={"Origin": settings.app_url}) as client:
         team_id = client.get("/api/teams").json()[0]["id"]
         root = "/api/teams/" + team_id
         project_id = client.post(root + "/projects", json={"name": "Bound project"}).json()["id"]
