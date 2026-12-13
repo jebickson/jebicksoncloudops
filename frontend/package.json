@@ -1,0 +1,40 @@
+{
+  "name": "jebicloudops-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "typecheck": "next typegen && tsc --noEmit",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "@radix-ui/react-slot": "1.2.4",
+    "@supabase/supabase-js": "2.103.3",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "framer-motion": "15.0.2",
+    "lucide-react": "0.468.0",
+    "next": "16.5.1",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "recharts": "3.5.1",
+    "tailwind-merge": "3.4.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.58.2",
+    "@tailwindcss/postcss": "4.1.18",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "eslint": "^9.0.0",
+    "eslint-config-next": "16.5.1",
+    "tailwindcss": "4.1.18",
+    "typescript": "^5.9.0"
+  }
+}

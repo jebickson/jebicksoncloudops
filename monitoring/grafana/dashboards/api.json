@@ -1,0 +1,15 @@
+{
+  "uid": "jebicloudops-api",
+  "title": "JebiCloudOps API",
+  "schemaVersion": 39,
+  "timezone": "browser",
+  "refresh": "30s",
+  "tags": ["jebicloudops"],
+  "time": {"from": "now-1h", "to": "now"},
+  "panels": [
+    {"id": 1, "type": "timeseries", "title": "Requests per second", "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8}, "datasource": {"uid": "jebi-prometheus"}, "targets": [{"expr": "sum by (status) (rate(jebicloudops_http_requests_total[5m]))", "legendFormat": "{{status}}", "refId": "A"}]},
+    {"id": 2, "type": "timeseries", "title": "95th percentile response time", "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8}, "datasource": {"uid": "jebi-prometheus"}, "fieldConfig": {"defaults": {"unit": "s"}}, "targets": [{"expr": "histogram_quantile(0.95, sum by (le) (rate(jebicloudops_http_duration_seconds_bucket[5m])))", "refId": "A"}]},
+    {"id": 3, "type": "timeseries", "title": "Server errors per second", "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8}, "datasource": {"uid": "jebi-prometheus"}, "targets": [{"expr": "sum(rate(jebicloudops_http_requests_total{status=~\"5..\"}[5m]))", "refId": "A"}]},
+    {"id": 4, "type": "stat", "title": "API scrape status", "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8}, "datasource": {"uid": "jebi-prometheus"}, "targets": [{"expr": "up{job=\"jebicloudops-api\"}", "refId": "A"}]}
+  ]
+}

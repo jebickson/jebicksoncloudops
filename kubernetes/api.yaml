@@ -1,0 +1,45 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jebicloudops-api
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: jebicloudops-api}
+  template:
+    metadata:
+      labels: {app: jebicloudops-api}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: api
+          image: jebicloudops-api:local
+          ports: [{name: http, containerPort: 8000}]
+          env:
+            - {name: APP_MODE, value: production}
+            - {name: PORT, value: "8000"}
+          envFrom:
+            - secretRef: {name: jebicloudops-api-env}
+          startupProbe: {httpGet: {path: /health, port: http}, failureThreshold: 24, periodSeconds: 5}
+          readinessProbe: {httpGet: {path: /health, port: http}, periodSeconds: 10}
+          livenessProbe: {tcpSocket: {port: http}, periodSeconds: 15}
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "1", memory: 512Mi}}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jebicloudops-api
+spec:
+  selector: {app: jebicloudops-api}
+  ports: [{name: http, port: 8000, targetPort: http}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: jebicloudops-api
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: jebicloudops-api}

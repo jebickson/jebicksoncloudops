@@ -1,0 +1,32 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jebicloudops-web
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: jebicloudops-web}
+  template:
+    metadata:
+      labels: {app: jebicloudops-web}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: frontend
+          image: jebicloudops-web:local
+          env:
+            - {name: PORT, value: "3000"}
+          ports: [{name: http, containerPort: 3000}]
+          readinessProbe: {httpGet: {path: /, port: http}, periodSeconds: 10}
+          livenessProbe: {tcpSocket: {port: http}, periodSeconds: 15}
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "1", memory: 512Mi}}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jebicloudops-web
+spec:
+  selector: {app: jebicloudops-web}
+  ports: [{name: http, port: 3000, targetPort: http}]
