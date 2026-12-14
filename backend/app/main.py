@@ -1,4 +1,5 @@
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 from datetime import timedelta
 from hashlib import sha256
 from secrets import token_urlsafe
@@ -12,10 +13,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from prometheus_client import CollectorRegistry, Counter, Histogram, generate_latest
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from . import schemas as forms
@@ -23,6 +24,7 @@ from . import store as db
 from .auth import router as auth_router
 from .config import Settings
 from .demo import add, seed
+from .readiness import Readiness
 from .security import Actor, RateLimiter, check_token, get_actor, redact
 
 WRITERS = {"owner", "admin", "developer"}
@@ -124,9 +126,19 @@ def create_app(settings: Settings | None = None):
 
     @asynccontextmanager
     async def lifespan(app):
-        app.state.engine = db.make_engine(config)
-        yield
-        app.state.engine.dispose()
+        engine = db.make_engine(config)
+        app.state.engine = engine
+        app.state.readiness = Readiness()
+        if config.demo:
+            await app.state.readiness.check(engine)
+        monitor = asyncio.create_task(app.state.readiness.monitor(engine))
+        try:
+            yield
+        finally:
+            monitor.cancel()
+            with suppress(asyncio.CancelledError):
+                await monitor
+            engine.dispose()
 
     app = FastAPI(title="JebiCloudOps API", version="1.0.0", lifespan=lifespan)
     app.state.settings = config
@@ -192,18 +204,17 @@ def create_app(settings: Settings | None = None):
         return JSONResponse({"detail": "Workspace storage is temporarily unavailable"}, 503)
 
     @app.get("/health")
-    def health(request: Request):
-        for attempt in range(2):
-            try:
-                with request.app.state.engine.connect() as connection:
-                    connection.execute(text("select 1"))
-                return {"status": "ok", "mode": config.app_mode}
-            except OperationalError:
-                if attempt:
-                    break
-            except SQLAlchemyError:
-                break
-        raise HTTPException(503, "Database unavailable")
+    async def health(response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return {"status": "ok", "mode": config.app_mode}
+
+    @app.get("/readyz")
+    async def ready(request: Request):
+        available = request.app.state.readiness.ready
+        return JSONResponse(
+            {"status": "ready" if available else "unavailable", "mode": config.app_mode},
+            status_code=200 if available else 503, headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/metrics", include_in_schema=False)
     def metrics(request: Request):

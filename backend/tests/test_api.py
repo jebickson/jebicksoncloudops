@@ -27,6 +27,7 @@ def client(tmp_path):
 
 def test_authentication_and_demo_overview(client):
     assert client.get("/health").json() == {"status": "ok", "mode": "demo"}
+    assert client.get("/readyz").json() == {"status": "ready", "mode": "demo"}
     assert client.get("/api/me").status_code == 401
     assert client.get("/api/me", headers={"Authorization": "Bearer fake"}).status_code == 401
     demo = client.post("/api/auth/demo", headers={"Origin": "http://localhost:3000"}, json={})

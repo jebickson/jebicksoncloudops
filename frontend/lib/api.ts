@@ -1,3 +1,5 @@
+import { apiDeadline } from "./api-deadline";
+
 export const apiReference = "/api/reference";
 export const expiredSessionEvent = "jebi:session-expired";
 export type AuthConfig = { demo: boolean; email: boolean; github: boolean };
@@ -5,12 +7,37 @@ export type AuthConfig = { demo: boolean; email: boolean; github: boolean };
 let refreshing: Promise<boolean> | undefined;
 let demoReady: Promise<void> | undefined;
 
-function request(path: string, method = "GET", body?: unknown, signal?: AbortSignal) {
-  return fetch("/api" + path, {
-    method, signal, cache: "no-store", credentials: "same-origin",
-    headers: body === undefined ? {} : { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
+async function request(path: string, method = "GET", body?: unknown, signal?: AbortSignal) {
+  const deadline = AbortSignal.timeout(apiDeadline(path, method) + 2000);
+  const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  try {
+    const response = await fetch("/api" + path, {
+      method, signal: combined, cache: "no-store", credentials: "same-origin",
+      headers: body === undefined ? {} : { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    // Keep the deadline active until the response body has arrived.
+    const data = response.status === 204 ? undefined : await response.json();
+    return { ok: response.ok, status: response.status, data };
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (deadline.aborted) throw new ApiError(504, "The request timed out. Try again shortly.");
+    throw new ApiError(502, "The API is temporarily unavailable. Try again shortly.");
+  }
+}
+
+async function readOrWrite(path: string, method: string, body?: unknown, signal?: AbortSignal) {
+  const first = await request(path, method, body, signal).catch((error: unknown) => {
+    if (method === "GET" && !signal?.aborted && error instanceof ApiError && error.status === 502) return null;
+    throw error;
   });
+  if (!first || (method === "GET" && [502, 503, 504].includes(first.status))) {
+    // Retry safe reads once. A write may have completed even if its response was lost.
+    await new Promise(resolve => setTimeout(resolve, 350));
+    signal?.throwIfAborted();
+    return request(path, method, body, signal);
+  }
+  return first;
 }
 
 async function refresh() {
@@ -27,7 +54,16 @@ async function refresh() {
       return response.ok;
     };
     const coordinated = async (): Promise<boolean> => {
-      return navigator.locks ? await navigator.locks.request("jebi-session-refresh", run) : await run();
+      try {
+        return navigator.locks
+          ? await navigator.locks.request("jebi-session-refresh", { signal: AbortSignal.timeout(8000) }, run)
+          : await run();
+      } catch (error) {
+        if (error instanceof DOMException && ["TimeoutError", "AbortError"].includes(error.name)) {
+          throw new ApiError(504, "Your session refresh is taking longer than expected. Try again shortly.");
+        }
+        throw error;
+      }
     };
     refreshing = coordinated().finally(() => { refreshing = undefined; });
   }
@@ -35,16 +71,15 @@ async function refresh() {
 }
 
 export async function api<T>(path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
-  let response = await request(path, method, body, signal);
+  let response = await readOrWrite(path, method, body, signal);
   if (response.status === 401 && (!path.startsWith("/auth/") || path === "/auth/password")) {
     if (await refresh()) response = await request(path, method, body, signal);
     if (response.status === 401) window.dispatchEvent(new Event(expiredSessionEvent));
   }
   if (!response.ok) {
-    const error = await response.json().catch(() => null);
-    throw new ApiError(response.status, typeof error?.detail === "string" ? error.detail : "The request could not be completed.");
+    throw new ApiError(response.status, typeof response.data?.detail === "string" ? response.data.detail : "The request could not be completed.");
   }
-  return (response.status === 204 ? undefined : await response.json()) as T;
+  return response.data as T;
 }
 
 export function getAuthConfig() {

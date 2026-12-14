@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 from secrets import token_hex
+from time import monotonic, sleep
 from uuid import uuid4
 
 import pytest
@@ -90,6 +91,12 @@ def test_alembic_preserves_legacy_rows_and_production_workspaces(monkeypatch):
         password = "Unique-test-credential-17!"
         with TestClient(app, base_url=origin, headers={"Origin": origin}) as client:
             assert client.get("/health").status_code == 200
+            deadline = monotonic() + 3
+            ready = client.get("/readyz")
+            while ready.status_code == 503 and monotonic() < deadline:
+                sleep(0.05)
+                ready = client.get("/readyz")
+            assert ready.status_code == 200
             assert (
                 client.post(
                     "/api/auth/register", json={"email": "first@example.com", "password": password}

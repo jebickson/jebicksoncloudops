@@ -28,7 +28,8 @@ For the full schema and request bodies, use the API’s `/docs` and `/openapi.js
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/health` | Check application and database readiness |
+| GET | `/health` | Check process liveness |
+| GET | `/readyz` | Check database readiness |
 | POST | `/api/auth/register`, `/api/auth/login` | Create an account or establish a session |
 | POST | `/api/auth/refresh`, `/api/auth/logout` | Rotate or end a session |
 | POST | `/api/auth/forgot-password`, `/api/auth/reset-password` | Send or redeem a password recovery link |

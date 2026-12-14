@@ -116,10 +116,10 @@ This workspace already has `origin` configured for `jebickson/jebicksoncloudops`
 1. Complete Neon setup and run Alembic locally or in a protected migration job before deploying the free Render service. Keep the direct owner credential out of Render’s runtime environment.
 2. In Render, select **New → Blueprint**, connect GitHub, and choose the `jebicksoncloudops` repository and `main` branch. Render reads the root [render.yaml](render.yaml).
 3. Enter `DATABASE_URL`, `JWT_SECRET_KEY`, `SECRET_ENCRYPTION_KEY`, and the exact HTTPS Vercel origin for both `APP_URL` and `CORS_ORIGINS`. The Blueprint sets `APP_MODE=production` and requests the Free plan.
-4. Apply the Blueprint and wait for the service to become healthy. Open `https://YOUR-SERVICE.onrender.com/health`. The expected mode is `production`. Copy the service’s HTTPS URL for Vercel.
+4. Apply the Blueprint and wait for the service to become healthy. Verify that `https://YOUR-SERVICE.onrender.com/readyz` returns HTTP 200 with `"status":"ready"` and `"mode":"production"`. Copy the service’s HTTPS URL for Vercel.
 5. Add any optional integrations in the service’s **Environment** panel. Keep GitHub CI checks enabled if you use the Blueprint’s automatic deployment after checks pass.
 
-The Docker image runs `uvicorn app.main:app --host 0.0.0.0 --port "$PORT" --no-access-log` and exposes `/health` for database readiness. Run the migration before any deployment that changes the schema. Free services lack Render’s pre-deploy command. See [the Render Blueprint reference](https://render.com/docs/blueprint-spec) and [Render deploy hooks](https://render.com/docs/deploys).
+The Docker image binds Uvicorn to `0.0.0.0` and Render’s `PORT`. `/health` checks process liveness. Render checks `/readyz`, which reports the latest PostgreSQL probe and returns 503 when the check fails, is still running at startup, or is stale. Run the migration before any deployment that changes the schema. Free services lack Render’s pre-deploy command. See [the recovery runbook](docs/render-recovery.md), [Render health checks](https://render.com/docs/health-checks), and [Render deployments](https://render.com/docs/deploys).
 
 ## Deploy the frontend to Vercel
 

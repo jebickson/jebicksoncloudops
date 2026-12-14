@@ -25,6 +25,10 @@ from .config import postgres_url
 metadata = MetaData()
 
 
+class DatabaseRoleError(RuntimeError):
+    pass
+
+
 def utcnow():
     return datetime.now(UTC)
 
@@ -237,23 +241,43 @@ def make_engine(settings):
         pool_pre_ping=True,
         pool_size=3,
         max_overflow=2,
-        pool_timeout=12,
+        pool_timeout=2,
         pool_recycle=300,
         pool_use_lifo=True,
-        connect_args={"connect_timeout": 8, "prepare_threshold": None},
+        hide_parameters=True,
+        connect_args={"connect_timeout": 4, "prepare_threshold": None, "tcp_user_timeout": 8000},
     )
 
     @event.listens_for(engine, "connect")
     def require_scoped_role(driver_connection, _):
         with driver_connection.cursor() as cursor:
+            cursor.execute("SET LOCAL statement_timeout = '4s'")
             cursor.execute("select row_security_active('public.projects'::regclass)")
             if not cursor.fetchone()[0]:
                 raise OperationalError(
-                    None, None, RuntimeError("The API database role must enforce workspace RLS")
+                    None, None, DatabaseRoleError("The API database role must enforce workspace RLS")
                 )
         driver_connection.commit()
 
+    @event.listens_for(engine, "begin")
+    def limit_transaction(connection):
+        connection.exec_driver_sql("SET LOCAL statement_timeout = '5s'")
+        connection.exec_driver_sql("SET LOCAL lock_timeout = '2s'")
+
     return engine
+
+
+def verify_readiness(engine):
+    with engine.connect() as connection:
+        if connection.dialect.name == "postgresql":
+            # Resolve the tables and check the runtime role's read grants without reading account data.
+            connection.exec_driver_sql(
+                "SELECT 1 FROM public.users, public.auth_sessions, public.refresh_tokens, "
+                "public.password_reset_tokens, public.email_verification_tokens, public.profiles, "
+                "public.teams, public.team_members, public.projects WHERE false"
+            )
+        else:
+            connection.exec_driver_sql("SELECT 1")
 
 
 def scope_team(connection, team_id):

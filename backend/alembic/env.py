@@ -26,13 +26,17 @@ def run():
     engine = create_engine(
         url, poolclass=pool.NullPool, connect_args={"connect_timeout": 12, "prepare_threshold": None}
     )
-    with engine.begin() as connection:
-        # Serialize deploys against the same database and keep the lock through revision stamping.
-        connection.execute(text("select pg_advisory_xact_lock(1132689441)"))
-        context.configure(connection=connection, target_metadata=metadata, transaction_per_migration=False)
-        with context.begin_transaction():
-            context.run_migrations()
-    engine.dispose()
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql("SET LOCAL lock_timeout = '5s'")
+            connection.exec_driver_sql("SET LOCAL statement_timeout = '2min'")
+            # Serialize deploys against the same database and keep the lock through revision stamping.
+            connection.execute(text("select pg_advisory_xact_lock(1132689441)"))
+            context.configure(connection=connection, target_metadata=metadata, transaction_per_migration=False)
+            with context.begin_transaction():
+                context.run_migrations()
+    finally:
+        engine.dispose()
 
 
 run()

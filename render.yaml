@@ -5,7 +5,7 @@ services:
     plan: free
     dockerContext: .
     dockerfilePath: ./backend/Dockerfile
-    healthCheckPath: /health
+    healthCheckPath: /readyz
     autoDeployTrigger: checksPass
     envVars:
       - key: APP_MODE

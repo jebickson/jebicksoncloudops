@@ -22,7 +22,7 @@ spec:
           envFrom:
             - secretRef: {name: jebicloudops-api-env}
           startupProbe: {httpGet: {path: /health, port: http}, failureThreshold: 24, periodSeconds: 5}
-          readinessProbe: {httpGet: {path: /health, port: http}, periodSeconds: 10}
+          readinessProbe: {httpGet: {path: /readyz, port: http}, periodSeconds: 10}
           livenessProbe: {tcpSocket: {port: http}, periodSeconds: 15}
           resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "1", memory: 512Mi}}
           securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
